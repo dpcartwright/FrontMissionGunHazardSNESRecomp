@@ -1,0 +1,60 @@
+{
+ "source": "corpus/inputs/tas3180m.script.txt (TAS 3180M, BizHawk 1.11.6 bsnes v087)",
+ "in_step_to": 51873,
+ "reference": "TASVideos encode, tools/oracle/decode-ref.sh",
+ "edits": [
+  {
+   "at": 14182,
+   "shift": 2,
+   "detected": 14182
+  },
+  {
+   "at": 16347,
+   "shift": 24,
+   "detected": 16372
+  },
+  {
+   "at": 21509,
+   "shift": 24,
+   "detected": 21623
+  },
+  {
+   "at": 25451,
+   "shift": -1,
+   "detected": 25451
+  },
+  {
+   "at": 29368,
+   "shift": 1,
+   "detected": 29368
+  },
+  {
+   "at": 29305,
+   "shift": 0,
+   "nudge": 1,
+   "detected": 29437
+  },
+  {
+   "at": 39170,
+   "shift": 0,
+   "nudge": 4,
+   "detected": 39180
+  },
+  {
+   "at": 49251,
+   "shift": -3,
+   "detected": 49251
+  },
+  {
+   "at": 49473,
+   "shift": -1,
+   "detected": 49473
+  },
+  {
+   "at": 51522,
+   "shift": 0,
+   "nudge": 1,
+   "detected": 51522
+  }
+ ]
+}

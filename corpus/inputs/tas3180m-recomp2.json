@@ -1,0 +1,23 @@
+{
+ "script": "corpus/inputs/tas3180m-recomp2.script.txt",
+ "built_by": "python3 tools/oracle/extend_rs.py corpus/inputs/tas3180m-recomp2.script.txt --seam 51480",
+ "frames_1_to_51480": "tas3180m-recomp.script.txt (the re-timed movie, its first 9 edits: net +46)",
+ "frames_51481_on": "the original movie (tas3180m.script.txt), our frame = movie frame + 46. Drops the 10th edit (51,522 press moved +1), made while the run was already off the reference",
+ "state_corrections": {
+  "poke_add": "49808:1BA7:-21,49808:48:-46",
+  "why": "the re-timing's inserted frames advanced two counters the TAS's later spawns depend on: the gameplay timer $7E:1BA7 (+21) and the total-frame counter $7E:0048 (+46). At the wall stage's start (ours 49,808, reference 49,762) these are the only differences in low WRAM besides stacks.",
+  "applied_by": "gh-verify from the session's meta.json (tools/script_to_session.py --poke-add); the browser core does not apply them, so this is a gate session, not a movie for the play page"
+ },
+ "reference": "BizHawk 1.11.6 under Wine (tools/oracle/bizhawk/run116.sh, frames 0-60,000) and v087ref, the same core built natively (tools/oracle/v087, byte-identical to 1.11.6 over 0-60,000; full movie); low WRAM every 4 frames",
+ "verified": {
+  "in_step_with_reference": "frames 51,200-60,000 of the reference (ours +46): 0 differing bytes in $7E:0000-1FFF outside stacks ($15E0-$16FF, $1D00-$1FFF); through the 51,874 wall and the stage clear at reference 52,592",
+  "gate": "sess/tas-rs3 (60,000 frames): checks written by web/build-seed-jp (interpreter only); web/build-native-jp 1000/1000, final hash 9135845f17704108",
+  "in_step_with_reference_v087ref": "with allow_opposing: reference 49,764-72,780 (ours +46) identical in $7E:0000-1FFF outside stacks and $15BE, except four single samples in transient bytes ($0044, $0000-1, $0008, $000A). First lasting difference: reference 72,811 (a lag-frame difference, $0046)",
+  "gate_rs4": "sess/tas-rs4 (72,700 frames, poke_add + allow_opposing): checks written by web/build-seed-jp (interpreter only); web/build-native-jp 1211/1211, final hash 580917b8827c46a2"
+ },
+ "doc": "docs/research/09-bizhawk-reference.md",
+ "opposite_directions": {
+  "allow_opposing": "1",
+  "why": "the movie holds Left+Right or Up+Down on 10 frames (first that matters: 61,469); BizHawk passes them to the game, the runtime cancels them unless SNESRECOMP_ALLOW_OPPOSING=1 (patch 0013, set by gh-verify from meta.json; tools/script_to_session.py --allow-opposing)"
+ }
+}

@@ -1,0 +1,153 @@
+diff -ru tmp-a/runner/src/cpu_state.c tmp-b/runner/src/cpu_state.c
+--- a/runner/src/cpu_state.c	2026-12-26 06:51:14.377631905 +0000
++++ b/runner/src/cpu_state.c	2026-12-26 06:51:14.383241521 +0000
+@@ -1227,6 +1227,11 @@
+                                   uint32 source_pc24) {
+     pc24 &= 0xFFFFFFu;
+     source_pc24 &= 0xFFFFFFu;
++    {
++        extern int interp_landing_floor_miss(CpuState *cpu, uint32 pc24);
++        if (interp_landing_floor_miss(cpu, pc24))
++            return RECOMP_RETURN_NORMAL;
++    }
+     unsigned mx_idx = (unsigned)(((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1));
+     int via_mirror = 0;
+     int known_entry = 0;
+diff -ru tmp-a/runner/src/snes/interp_bridge.c tmp-b/runner/src/snes/interp_bridge.c
+--- a/runner/src/snes/interp_bridge.c	2026-12-26 06:51:14.374731245 +0000
++++ b/runner/src/snes/interp_bridge.c	2026-12-26 06:51:14.380552443 +0000
+@@ -743,6 +743,11 @@
+     if (on < 0) { const char *e = getenv("SNESRECOMP_UNWIND_LANDING"); on = !(e && e[0] == '0'); }
+     return on;
+ }
++static int nested_landing_on(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("SNESRECOMP_NESTED_LANDING"); on = !(e && e[0] == '0'); }
++    return on;
++}
+ static int branch_landing_on(void) {
+     static int on = -1;
+     if (on < 0) { const char *e = getenv("SNESRECOMP_BRANCH_LANDING"); on = !(e && e[0] == '0'); }
+@@ -1638,6 +1643,19 @@
+ static int s_aot_landing_slot = -1;
+ /* The landing above is a scheduler run's (loop/start/entry landing), not an interrupt run's. */
+ static int s_aot_landing_sched = 0;
++/* A nested frame's landing (see nested_landing): its entry S. A popped-return
++ * dispatch of the landed body's own chain above it has left the frame: the
++ * popped PC is the compiled caller's continuation, which its host frame runs. */
++static uint16_t s_aot_landing_floor_s = 0;
++int interp_landing_floor_miss(CpuState *cpu, uint32_t pc24) {
++    if (!s_aot_landing_floor_s || s_aot_landing_slot < 0 ||
++        g_recomp_stack_top != s_aot_landing_slot || cpu->S <= s_aot_landing_floor_s)
++        return 0;
++    cpu->PB = (uint8)(pc24 >> 16);
++    g_cpu_dispatch_miss_pc24 = pc24 & 0xFFFFFFu;
++    g_cpu_dispatch_miss_seq++;
++    return 1;
++}
+ static void aot_resume_push_below(const AotResumeRec *chain, int k);
+ static void aot_resume_walk_ex(int slot, uint32_t pc, uint16_t at_s,
+                                AotResumeRec *chain, int k, int below);
+@@ -2564,6 +2582,15 @@
+      * own lever: a game whose NMI handler task-switches (Gun Hazard: it returns into another
+      * task's code, not to the interrupted one) turns NMI landing off and keeps these. */
+     const int loop_landing = auto_quiescent && aot_resume_on() && loop_landing_on();
++    /* A nested frame (a call compiled code made into interpreted code) lands
++     * the same way: jumps, backward branches and consumed unwinds re-enter
++     * compiled code. A landed body's return to a PC with no compiled entry
++     * comes back here as a dispatch miss; one above this frame's entry S ends
++     * the frame, as an interpreted RTS/RTL past entry does.
++     * SNESRECOMP_NESTED_LANDING=0 = off. */
++    const int nested_landing = !auto_quiescent && !yield_pc && !stop_on_rti &&
++                               s_interp_bridge_depth > 1 && aot_resume_on() &&
++                               nested_landing_on();
+     /* PC a JMP/JML just landed on; a host interrupt run lands on its vector
+      * target (see vector_landing_on). */
+     uint32_t jump_landing = ((stop_on_rti && nmi_landing && vector_landing_on()) ||
+@@ -3861,7 +3888,7 @@
+          * that ends in RTS (FF III's battle IRQ -> $C1:57EB), has no RTI. */
+         const int landing_ctx = g_snes && !in.e &&
+             ((nmi_landing && (g_snes->inNmi || (stop_on_rti && (uint16_t)in.sp == s_enter))) ||
+-             (loop_landing && !g_snes->inNmi));
++             ((loop_landing || nested_landing) && !g_snes->inNmi));
+         /* A JML stored in WRAM, at the level a landing is taken from, whose
+          * destination has a compiled entry: run it as its generated code would
+          * (see wram_jml_fold_on) and land there on the next step. */
+@@ -4193,15 +4220,15 @@
+                 tier2_record(pc_before, landing, tier2_entry_mx(cpu),
+                              TIER2_KIND_GOTO_GAP, 2);
+         }
+-        if ((nmi_landing || loop_landing) &&
++        if ((nmi_landing || loop_landing || nested_landing) &&
+             (op == 0x4C || op == 0x5C || op == 0x6C || op == 0x7C || op == 0xDC ||
+-             (loop_landing && (op == 0x80 || op == 0x82))))
++             ((loop_landing || nested_landing) && (op == 0x80 || op == 0x82))))
+             jump_landing = ((uint32_t)in.k << 16) | in.pc;
+         /* A loop closed by a conditional branch lands as a BRA-closed one does:
+          * a taken backward Bcc in a scheduler run (Gun Hazard's object walker,
+          * $C1:0F97, re-entered mid-body by its handlers' returns, stayed
+          * interpreted for its whole loop). SNESRECOMP_BRANCH_LANDING=0 = off. */
+-        else if (loop_landing && branch_landing_on() && (op & 0x1F) == 0x10 &&
++        else if ((loop_landing || nested_landing) && branch_landing_on() && (op & 0x1F) == 0x10 &&
+                  in.k == (uint8_t)(pc_before >> 16) && in.pc < (uint16_t)pc_before)
+             jump_landing = ((uint32_t)in.k << 16) | in.pc;
+ 
+@@ -4267,8 +4294,10 @@
+                 int _saved_bounce_owner = s_interp_bounce_owner_depth;
+                 const int _saved_landing_slot = s_aot_landing_slot;
+                 const int _saved_landing_sched = s_aot_landing_sched;
++                const uint16_t _saved_landing_floor = s_aot_landing_floor_s;
++                s_aot_landing_floor_s = (landing_take && nested_landing) ? s_enter : 0;
+                 s_aot_landing_slot = landing_take ? g_recomp_stack_top : -1;
+-                s_aot_landing_sched = landing_take && yield_pc && !stop_on_rti;
++                s_aot_landing_sched = landing_take && (yield_pc || nested_landing) && !stop_on_rti;
+                 s_interp_bounce_recomp_base = g_recomp_stack_top;
+                 s_interp_bounce_owner_depth = s_interp_bridge_depth;
+                 g_interp_bridge_bounces++;
+@@ -4292,6 +4321,7 @@
+                 s_interp_bounce_recomp_base = _saved_bounce_base;
+                 s_aot_landing_slot = _saved_landing_slot;
+                 s_aot_landing_sched = _saved_landing_sched;
++                s_aot_landing_floor_s = _saved_landing_floor;
+                 g_interp_apu_driving = _apu_drv;
+                 /* The beam to the end of the compiled run, as the interpreter
+                  * leaves it after each of its own instructions: a slice that
+@@ -4319,8 +4349,28 @@
+                     }
+                     /* Under a scheduler: its RTS/RTL popped a return PC with no
+                      * compiled entry (see loop_landing_on); go on there. */
+-                    if (yield_pc && g_cpu_dispatch_miss_seq != _miss_seq0) {
++                    if ((yield_pc || nested_landing) && g_cpu_dispatch_miss_seq != _miss_seq0) {
+                         const uint32_t miss = g_cpu_dispatch_miss_pc24 & 0xFFFFFFu;
++                        if (!yield_pc && (uint16_t)in.sp > s_enter) {
++                            /* The landed body returned past this frame's entry:
++                             * end the frame as an interpreted return past entry
++                             * does, handing a foreign task's return outward. */
++                            in.k  = (uint8)((miss >> 16) & 0xFF);
++                            in.pc = (uint16)(miss & 0xFFFF);
++                            if (nested_return_handoff_on() && s_lle_sched_depth > 0) {
++                                const uint16_t ds = (uint16_t)((uint16_t)in.sp - s_enter);
++                                const int own = in.pc == (uint16_t)(s_ret_word + 1u) &&
++                                                (ds == 2u || ds == 3u);
++                                if (!own && cpu_resolve_post_return_skip(in.sp) <= 0)
++                                    return bridge_cooperative_yield(
++                                        cpu, &in, miss, 0, INTERP_RESUME_SITE_NESTED_HANDOFF);
++                            }
++                            if (out_return_pc)
++                                *out_return_pc = miss;
++                            sync_interp_to_cpu(&in, cpu);
++                            bridge_apu_flush(cpu);
++                            return 1;
++                        }
+                         if (loop_landing_log_from() >= 0) {
+                             extern int snes_frame_counter;
+                             if (snes_frame_counter >= loop_landing_log_from())
+@@ -4421,7 +4471,7 @@
+                              * lands back in compiled code at its target, as a jump
+                              * there would. Not a handback of the frame's own
+                              * instruction: that one runs interpreted on purpose. */
+-                            if (loop_landing && unwind_landing_on() &&
++                            if ((loop_landing || nested_landing) && unwind_landing_on() &&
+                                 (s_aot_resume_skip & 0xFFFFFFu) != (s_lle_unwind_pc24 & 0xFFFFFFu))
+                                 jump_landing = s_lle_unwind_pc24 & 0xFFFFFFu;
+                             if (_ibrw)

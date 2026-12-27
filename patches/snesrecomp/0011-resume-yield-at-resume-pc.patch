@@ -1,0 +1,23 @@
+diff --git a/runner/src/cpu_state.c b/runner/src/cpu_state.c
+index 18921b6..779eda8 100644
+--- a/runner/src/cpu_state.c
++++ b/runner/src/cpu_state.c
+@@ -1474,6 +1474,18 @@ RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24, int entry_mx))(CpuS
+ RecompReturn cpu_dispatch_resume_paired(CpuState *cpu, uint32 pc24,
+                                         uint16 entry_s, uint8 hrv,
+                                         RecompReturn (*fn)(CpuState *)) {
++    /* The variant's prologue checks the LLE master deadline before it adopts
++     * the armed resume, and on a hit yields at the variant's ENTRY pc: the
++     * owning interpreter then reruns the routine from its start (Gun Hazard
++     * JP, 2026-12-23: the width guard after PLP at $EA:019B, with an NMI
++     * due, restarted $EA:0000 and left the main task 11 bytes deeper). Yield
++     * here at the resume pc instead, as the prologue's push + pop-yield would
++     * have left the recomp stack. */
++    if (interp_bridge_lle_master_deadline_reached(cpu)) {
++        cpu->host_return_valid = hrv;
++        g_recomp_yield_popped_top = g_recomp_stack_top;
++        return interp_bridge_lle_yield_unwind(cpu, pc24);
++    }
+     cpu_arm_aot_resume(pc24, entry_s, hrv);
+     cpu->host_return_valid = hrv;
+     const RecompReturn r = fn(cpu);

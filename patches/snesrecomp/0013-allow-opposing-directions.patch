@@ -1,0 +1,31 @@
+diff --git a/runner/src/common_rtl.c b/runner/src/common_rtl.c
+--- a/runner/src/common_rtl.c
++++ b/runner/src/common_rtl.c
+@@ -980,12 +980,21 @@
+     }
+   }
+ #endif
+-  // Avoid up/down and left/right from being pressed at the same time
+-  if ((inputs & 0x30) == 0x30) inputs ^= 0x30;
+-  if ((inputs & 0xc0) == 0xc0) inputs ^= 0xc0;
+-  // Player2
+-  if ((inputs & 0x30000) == 0x30000) inputs ^= 0x30000;
+-  if ((inputs & 0xc0000) == 0xc0000) inputs ^= 0xc0000;
++  // Avoid up/down and left/right from being pressed at the same time.
++  // SNESRECOMP_ALLOW_OPPOSING=1 passes them through as the pad delivers them, as BizHawk does:
++  // a movie recorded there can hold Left+Right on a frame and the game reads both.
++  static int s_allow_opposing = -1;
++  if (s_allow_opposing < 0) {
++    const char *e = getenv("SNESRECOMP_ALLOW_OPPOSING");
++    s_allow_opposing = e && e[0] == '1';
++  }
++  if (!s_allow_opposing) {
++    if ((inputs & 0x30) == 0x30) inputs ^= 0x30;
++    if ((inputs & 0xc0) == 0xc0) inputs ^= 0xc0;
++    // Player2
++    if ((inputs & 0x30000) == 0x30000) inputs ^= 0x30000;
++    if ((inputs & 0xc0000) == 0xc0000) inputs ^= 0xc0000;
++  }
+ 
+   RtlApplyMultitapEnv();
+ 

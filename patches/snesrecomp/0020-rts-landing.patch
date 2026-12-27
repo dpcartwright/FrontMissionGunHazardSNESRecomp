@@ -1,0 +1,32 @@
+diff --git a/runner/src/snes/interp_bridge.c b/runner/src/snes/interp_bridge.c
+--- a/runner/src/snes/interp_bridge.c
++++ b/runner/src/snes/interp_bridge.c
+@@ -748,6 +748,11 @@
+     if (on < 0) { const char *e = getenv("SNESRECOMP_NESTED_LANDING"); on = !(e && e[0] == '0'); }
+     return on;
+ }
++static int rts_landing_on(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("SNESRECOMP_RTS_LANDING"); on = !(e && e[0] == '0'); }
++    return on;
++}
+ static int branch_landing_on(void) {
+     static int on = -1;
+     if (on < 0) { const char *e = getenv("SNESRECOMP_BRANCH_LANDING"); on = !(e && e[0] == '0'); }
+@@ -4231,6 +4236,16 @@
+         else if ((loop_landing || nested_landing) && branch_landing_on() && (op & 0x1F) == 0x10 &&
+                  in.k == (uint8_t)(pc_before >> 16) && in.pc < (uint16_t)pc_before)
+             jump_landing = ((uint32_t)in.k << 16) | in.pc;
++        /* A return that stays inside this run lands at its target as a jump
++         * there would: a computed call (`PEA ret; PHA; RTS`, Gun Hazard's object
++         * handler $C1:1703) enters its routine by RTS, and an interpreted callee
++         * returns into its interpreted caller's compiled rest. A nested frame's
++         * return past its entry ends the frame below instead.
++         * SNESRECOMP_RTS_LANDING=0 = off. */
++        else if ((loop_landing || nested_landing) && rts_landing_on() &&
++                 (op == 0x60 || op == 0x6B) &&
++                 (loop_landing || (uint16_t)in.sp <= s_enter))
++            jump_landing = ((uint32_t)in.k << 16) | in.pc;
+ 
+         if (is_call) {
+             /* The interp just pushed the real hardware return frame (return-1)

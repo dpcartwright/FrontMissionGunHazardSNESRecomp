@@ -1,0 +1,10 @@
+[Unit]
+Description=Front Mission: Gun Hazard browser build (local play server, web/)
+
+[Service]
+WorkingDirectory=%h/FrontMissionGunHazardSNESRecomp
+ExecStart=/usr/bin/python3 -I web/server/serve.py --rom vanilla/gh-agtp.sfc --dist web/dist --data sessions --http 8480 --https 8481
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

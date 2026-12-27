@@ -1,0 +1,53 @@
+Compiled code's calls into interpreted callees take H/V IRQs late.
+
+Region-paced compiled code charges due beam events (DRAM refresh among them)
+and marks the clock at the start of each instruction
+(bridge_aot_boundary_hook). irq_deadline_hit takes a pending IRQ only at a
+marked clock. Two gaps appear when a compiled routine calls one the generator
+left to the interpreter (interp_tier_run_call_frame):
+
+- The callee's first instruction is not a compiled boundary. The call's own
+  refresh charge (about 42 master clocks after a JSR) waits for the next
+  compiled instruction, so the interpreted callee starts with a short clock.
+- The nested interpreter polls the deadline at each instruction but never
+  marks one, so an IRQ raised while the callee runs waits for the next
+  compiled instruction.
+
+Either way the IRQ lands one or more instructions later than in an
+interpreter-only run. The handler then pushes its frame at a different S, and
+stale stack bytes differ ($03FF and $0401 in Valken, scenes 11 and 16 with
+islands compiled). Found 2026-12-22 by logging every interrupt (frame, PC, S,
+master clock) in both tiers. The fix charges and marks the boundary before a
+nested call frame runs, and marks each nested interpreted instruction.
+Top-level and interpreter-only runs are unchanged (depth 1, or no latch).
+
+--- a/runner/src/snes/interp_bridge.c
++++ b/runner/src/snes/interp_bridge.c
+@@ -2803,6 +2803,16 @@
+          * start, moved with it: compiling one caller of an interpreted callee
+          * (c9pk23, $C2:387E) left a battle save 7 CPU cycles short over
+          * 20,000 frames. SNESRECOMP_NESTED_DEADLINE=0 turns it off (A/B lever). */
++        /* The deadline poll takes a pending H/V IRQ only at a boundary mark
++         * (irq_deadline_hit), which compiled code sets per instruction. Mark
++         * each instruction of a nested frame the same way, or an IRQ raised
++         * while an interpreted callee runs waits for the next compiled
++         * instruction and lands where the interpreter-only run would not. */
++        if (!auto_quiescent && !yield_pc && !stop_on_rti && s_interp_bridge_depth > 1 &&
++            nested_deadline_on() && s_irq_next_latch) {
++            s_aot_boundary_master = cpu->master_cycles;
++            s_aot_boundary_marked = 1;
++        }
+         if (!auto_quiescent && !yield_pc && !stop_on_rti && s_interp_bridge_depth > 1 &&
+             nested_deadline_on() && interp_bridge_lle_master_deadline_reached(cpu)) {
+             sync_interp_to_cpu(&in, cpu);
+@@ -5330,6 +5340,10 @@
+     const uint16_t watermark = cpu->S;
+     const uint16_t post_call = (uint16_t)(cpu->S + frame_size);
+     uint32_t landing = target_pc24;
++    /* The callee's first instruction starts a boundary like any compiled one:
++     * charge the beam events due by now (the call's DRAM refresh) and mark it,
++     * since the interpreter charges them only after an instruction. */
++    bridge_aot_boundary_hook(cpu);
+     int ok = interp_bridge_run_ex2(cpu, target_pc24, watermark, &landing,
+                                    return_pc24, 0, 0, 0, 0, NULL, 0, 0);
+     tier2_record(source_pc24, target_pc24, mx, TIER2_KIND_DISPATCH, tier2_outcome(ok));

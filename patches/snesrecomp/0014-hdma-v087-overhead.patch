@@ -1,0 +1,68 @@
+diff --git a/runner/src/snes/dma.c b/runner/src/snes/dma.c
+--- a/runner/src/snes/dma.c
++++ b/runner/src/snes/dma.c
+@@ -395,6 +395,27 @@
+   return any ? (18u + perLine) * 224u + 128u : 0;
+ }
+ 
++/* HDMA per-line / init overhead. Default: a flat 18 master clocks. SNESRECOMP_HDMA_V087=1 uses
++ * bsnes v087's (BizHawk 1.11.6) accounting instead: the transfer waits for the 8-clock DMA phase
++ * (8 - (clock & 7), 1-8 clocks), spends 8 clocks of setup, and the CPU then waits to the end of
++ * its current cycle (S - total % S, S = SNESRECOMP_HDMA_SYNC, default 6). The clock is the master
++ * clock at the HDMA edge (g_hdma_edge_master, set by the beam walk) plus SNESRECOMP_HDMA_PHASE. */
++uint64_t g_hdma_edge_master;
++static uint32_t hdma_overhead(uint32_t work) {
++  static int mode = -1, sync = 6, phase = 0;
++  if (mode < 0) {
++    const char *e = getenv("SNESRECOMP_HDMA_V087");
++    mode = e && e[0] == '1';
++    if ((e = getenv("SNESRECOMP_HDMA_SYNC"))) sync = atoi(e);
++    if ((e = getenv("SNESRECOMP_HDMA_PHASE"))) phase = atoi(e);
++  }
++  if (!mode) return work + 18;
++  uint32_t align = 8u - (uint32_t)((g_hdma_edge_master + (uint64_t)phase) & 7u);
++  uint32_t t = align + 8u + work;
++  if (sync > 0) t += (uint32_t)sync - t % (uint32_t)sync;
++  return t;
++}
++
+ static uint32_t dma_hdmaLoadDescriptor(Dma* dma, DmaChannel* ch) {
+   uint32_t clocks = 8;
+   ch->repCount = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
+@@ -425,7 +446,7 @@
+   /* Match the shared general-DMA clock model's fixed sync/setup cost. The
+    * descriptor and payload slots below are eight master clocks each. This
+    * is not a claim of sub-instruction CPU/DMA divider alignment precision. */
+-  return clocks ? clocks + 18 : 0;
++  return clocks ? hdma_overhead(clocks) : 0;
+ }
+ 
+ void dma_primeHdmaFirstLine(Dma* dma) {
+@@ -492,7 +513,7 @@
+     if ((ch->repCount & 0x7f) == 0)
+       clocks += dma_hdmaLoadDescriptor(dma, ch) - 8;
+   }
+-  return clocks ? clocks + 18 : 0;
++  return clocks ? hdma_overhead(clocks) : 0;
+ }
+ 
+ /* ── HDMA ────────────────────────────────────────────────────────────────
+diff --git a/runner/src/snes/snes.c b/runner/src/snes/snes.c
+--- a/runner/src/snes/snes.c
++++ b/runner/src/snes/snes.c
+@@ -695,6 +695,7 @@
+        * Their PPU journal entries and port observers need the actual line. */
+       snes->hPos = (uint16_t)h;
+       snes->vPos = (uint16_t)v;
++      { extern uint64_t g_hdma_edge_master; g_hdma_edge_master = snes->beamMasterLast + consumed; }
+       uint32_t work = dma_doHdmaWithClocks(snes->dma);
+       if (hdma_clocks) *hdma_clocks += work;
+     }
+@@ -713,6 +714,7 @@
+         if (check_irq && !snes->hdmaBeamOff) {
+           snes->hPos = (uint16_t)h;
+           snes->vPos = (uint16_t)v;
++          { extern uint64_t g_hdma_edge_master; g_hdma_edge_master = snes->beamMasterLast + consumed; }
+           uint32_t work = dma_initHdmaWithClocks(snes->dma);
+           if (hdma_clocks) *hdma_clocks += work;
+         }

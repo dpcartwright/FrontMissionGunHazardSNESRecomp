@@ -1,0 +1,21 @@
+diff --git a/runner/src/snes/interp_bridge.c b/runner/src/snes/interp_bridge.c
+--- a/runner/src/snes/interp_bridge.c
++++ b/runner/src/snes/interp_bridge.c
+@@ -2741,6 +2741,17 @@
+             interp_hist_add(pc_before);
+         }
+ #endif
++        /* SNESRECOMP_INTERP_CTRACE=F0:F1: every interpreted instruction in guest frames F0..F1,
++         * "[ctrace] f= pc= op= mc=" (master clock before the instruction). Compiled blocks are
++         * not traced, and SNESRECOMP_FORCE_FLOOR=1 does not make them interpreted. Diagnostic
++         * only: no effect on guest timing. */
++        { static int ct0 = -2, ct1 = -1;
++          if (ct0 == -2) { const char *e = getenv("SNESRECOMP_INTERP_CTRACE"); ct0 = -1;
++                           if (e && sscanf(e, "%d:%d", &ct0, &ct1) != 2) ct0 = -1; }
++          if (ct0 >= 0 && snes_frame_counter >= ct0 && snes_frame_counter <= ct1)
++            fprintf(stderr, "[ctrace] f=%d pc=%06X op=%02X mc=%llu\n", snes_frame_counter,
++                    (unsigned)pc_before, bridge_bus_read(cpu, pc_before),
++                    (unsigned long long)cpu->master_cycles); }
+         /* SNESRECOMP_INTERP_PCTRACE=N: print the PC every N steps. For the case
+          * the bail-time trace cannot reach -- a run that never bails and never
+          * returns, where the question is simply "where is it". */

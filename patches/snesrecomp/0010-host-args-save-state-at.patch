@@ -1,0 +1,14 @@
+diff --git a/runner/src/host_args.c b/runner/src/host_args.c
+index 9135bba..c379e37 100644
+--- a/runner/src/host_args.c
++++ b/runner/src/host_args.c
+@@ -117,7 +117,8 @@ int snesrecomp_host_args_parse(int *argc_io, char ***argv_io,
+     if (!strcmp(a, "--capture-out") || !strcmp(a, "--capture-wav") ||
+         !strcmp(a, "--input-script") || !strcmp(a, "--capture-size") ||
+         !strcmp(a, "--capture-from") || !strcmp(a, "--capture-to") ||
+-        !strcmp(a, "--capture-every") || !strcmp(a, "--exit-at-frame")) {
++        !strcmp(a, "--capture-every") || !strcmp(a, "--exit-at-frame") ||
++        !strcmp(a, "--save-state-at")) {
+       if (i + 1 >= argc || !argv[i + 1]) {
+         fprintf(stderr, "%s requires a value\n\n", a);
+         snesrecomp_host_args_usage(program, NULL);

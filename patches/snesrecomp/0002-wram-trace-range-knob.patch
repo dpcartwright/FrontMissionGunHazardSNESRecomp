@@ -1,0 +1,63 @@
+diff --git a/runner/src/common_rtl.c b/runner/src/common_rtl.c
+index f7e2db1..4a8bbce 100644
+--- a/runner/src/common_rtl.c
++++ b/runner/src/common_rtl.c
+@@ -691,12 +691,17 @@ void RtlReset(int mode) {
+ static void recomp_wram_trace_tick(void) {
+     static int enabled = -1;
+     static FILE *log = NULL;
+-    static unsigned char prev[0x2000];
++    static unsigned char prev[0x20000];
+     static int primed = 0;
+     static unsigned frame = 0;
++    /* SNESRECOMP_WRAM_TRACE_HI: last traced WRAM offset (default $1FFF,
++     * up to $1FFFF), matching snesref's SNESREF_WRAM_TRACE_HI. */
++    static int hi = 0x1fff;
+     if (enabled < 0) {
+         const char *p = getenv("SNESRECOMP_WRAM_TRACE_FILE");
+         enabled = (p && p[0]) ? 1 : 0;
++        const char *h = getenv("SNESRECOMP_WRAM_TRACE_HI");
++        if (h && h[0]) { hi = (int)strtol(h, NULL, 0); if (hi < 0 || hi > 0x1ffff) hi = 0x1ffff; }
+     }
+     if (!enabled) return;
+     if (!log) {
+@@ -705,14 +710,14 @@ static void recomp_wram_trace_tick(void) {
+     }
+     frame++;
+     if (!primed) {
+-        for (int a = 0; a <= 0x1fff; a++) {
++        for (int a = 0; a <= hi; a++) {
+             prev[a] = g_ram[a];
+             fprintf(log, "{\"f\":%u,\"adr\":\"0x%05x\",\"old\":\"0x00\",\"val\":\"0x%02x\"}\n",
+                     frame, a, g_ram[a]);
+         }
+         primed = 1; return;
+     }
+-    for (int a = 0; a <= 0x1fff; a++) {
++    for (int a = 0; a <= hi; a++) {
+         unsigned char v = g_ram[a];
+         if (v != prev[a]) {
+             fprintf(log, "{\"f\":%u,\"adr\":\"0x%05x\",\"old\":\"0x%02x\",\"val\":\"0x%02x\"}\n",
+diff --git a/tools/snesref/frontend.cpp b/tools/snesref/frontend.cpp
+index 77e27b7..e02c23a 100644
+--- a/tools/snesref/frontend.cpp
++++ b/tools/snesref/frontend.cpp
+@@ -161,9 +161,16 @@ static void open_first_pad() {
+ // can reconstruct absolute state at any frame. Output file is
+ // SNESREF_TRACE_FILE (default snesref_trace.jsonl).
+ #define WRAM_LO 0x00000
+-#define WRAM_HI 0x01fff
++#define WRAM_HI_MAX 0x1ffff
+ static FILE* g_log;
+-static uint8_t g_prev[WRAM_HI - WRAM_LO + 1];
++static uint8_t g_prev[WRAM_HI_MAX - WRAM_LO + 1];
++/* SNESREF_WRAM_TRACE_HI: last traced WRAM offset (default $1FFF, up to $1FFFF). */
++static int wram_hi() {
++    static int hi = -1;
++    if (hi < 0) { const char* h = getenv("SNESREF_WRAM_TRACE_HI"); hi = (h && h[0]) ? (int)strtol(h, nullptr, 0) : 0x1fff; if (hi < 0 || hi > WRAM_HI_MAX) hi = WRAM_HI_MAX; }
++    return hi;
++}
++#define WRAM_HI wram_hi()
+ static bool    g_primed = false;
+ static uint32_t g_frame = 0;
+ 

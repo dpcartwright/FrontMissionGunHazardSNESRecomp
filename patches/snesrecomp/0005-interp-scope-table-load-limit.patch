@@ -1,0 +1,54 @@
+Stop the interpreter's scope-name table from filling: a full table made
+every bridge entry scan all of it.
+
+interp_bridge_run_ex2 names each interpreted run after its entry PC for
+RecompStack attribution, interning the names in a 4,096-slot open-addressed
+table. When every slot is used, a PC that is not in the table probes all
+4,096 slots before returning the shared overflow name. Valken interprets
+~15,500 distinct PCs in owner run 1, and under region pacing the bridge is
+entered about once per interpreted instruction (38.0 M entries in 20,000
+frames). gprof put 28% of host time in interp_bridge_run_ex2's own body.
+
+The table now holds 16,384 slots and takes names only up to 3/4 load, so
+every probe ends at an empty slot within a few steps. Attribution past the
+limit degrades to the shared name, as before. Guest state is untouched.
+
+Valken, owner run 1 frames 0-20,000, native release build, both
+runs concurrent: 198.8 s -> 139.4 s, hash e4efca7696f67700 both.
+
+diff --git a/runner/src/snes/interp_bridge.c b/runner/src/snes/interp_bridge.c
+index 28a98bd..0c0cf31 100644
+--- a/runner/src/snes/interp_bridge.c
++++ b/runner/src/snes/interp_bridge.c
+@@ -4579,13 +4579,20 @@ idle_replay_step_cap:
+  * the pointer, not a copy, so it must outlive the run. On table overflow a
+  * shared static name is returned rather than evicting — attribution degrades
+  * to "some interpreted code", never to a dangling pointer.
++ *
++ * The table stops taking names at 3/4 load, so every probe sequence ends at
++ * an empty slot within a few steps. Filling it completely made each miss scan
++ * all slots: Valken interprets ~15,000 distinct entry PCs, and the bridge,
++ * entered once per instruction under region pacing, spent ~1 us a call there.
+  */
+ extern const char *g_last_recomp_func; /* common_cpu_infra.c */
+ 
+-#define INTERP_SCOPE_NAMES 4096u /* power of two; ~1400 tier sites seen in MMX */
++#define INTERP_SCOPE_NAMES 16384u /* power of two; ~1400 tier sites in MMX, ~15,000 PCs in Valken */
++#define INTERP_SCOPE_LIMIT (INTERP_SCOPE_NAMES / 4u * 3u)
+ static char s_interp_scope_names[INTERP_SCOPE_NAMES][20];
+ static uint32_t s_interp_scope_pc[INTERP_SCOPE_NAMES];
+ static uint8_t s_interp_scope_used[INTERP_SCOPE_NAMES];
++static uint32_t s_interp_scope_count;
+ 
+ static const char *interp_scope_name(uint32_t pc24) {
+     pc24 &= 0xFFFFFFu;
+@@ -4593,6 +4600,9 @@ static const char *interp_scope_name(uint32_t pc24) {
+     for (uint32_t probe = 0; probe < INTERP_SCOPE_NAMES; probe++) {
+         uint32_t slot = (h + probe) & (INTERP_SCOPE_NAMES - 1u);
+         if (!s_interp_scope_used[slot]) {
++            if (s_interp_scope_count >= INTERP_SCOPE_LIMIT)
++                return "interp@(table full)";
++            s_interp_scope_count++;
+             s_interp_scope_used[slot] = 1;
+             s_interp_scope_pc[slot] = pc24;
+             snprintf(s_interp_scope_names[slot],

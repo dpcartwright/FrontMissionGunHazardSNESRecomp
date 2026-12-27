@@ -1,0 +1,373 @@
+Prove callee exits across a compiler stack frame (`PLX; TXS` epilogue).
+
+Valken's C-compiled routines open a frame with
+    TSC; SEC; SBC #a; TCD; DEC A; TCS; CLC; ADC #k; PHA
+and close it with `PLX; TXS` before popping the saved registers. The
+return-height walk treated every TCS/TXS as an unknown height, so none of
+these routines got an exit fact and each caller fell to the interpreter
+("unproven_callee_exit"): 118 of run 1's 122 lle_only variants.
+
+The walk now follows one such prologue per function: the TCS lowers S by
+a + 1 from the TSC height, and a TXS whose predecessors are all PLX pulls
+the pushed address (k above the TCS height). That holds only while the slot
+survives, so the TXS rule applies when every instruction reached between
+the PHA and the PLX runs at a known height at or above the slot, the PLX
+runs exactly at the slot, nothing stores stack-relative, and no mod_hook
+barrier is present. A second pass confirms the proof did not change the
+heights it read. Otherwise the old answer (unknown) stands.
+
+Valken: 676 -> 736 exact AOT variants, lle_only 122 -> 84.
+tests/v2/test_frame_pointer_exit.py covers the proof and two refusals.
+
+diff --git a/recompiler-rs/src/decoder.rs b/recompiler-rs/src/decoder.rs
+index 7060ba5..734183a 100644
+--- a/recompiler-rs/src/decoder.rs
++++ b/recompiler-rs/src/decoder.rs
+@@ -2374,9 +2374,87 @@ fn entry_stack_restore_tcs_keys(graph: &FunctionDecodeGraph) -> HashSet<DecodeKe
+     restores
+ }
+ 
+-/// Local guest-stack deltas reaching each architectural return instruction.
+-/// `None` is an indeterminate height after TCS/TXS.
+-fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSet<Option<i32>>> {
++/// A compiler stack-frame prologue, all at M=0:
++/// `TSC; SEC; SBC #a; TCD; DEC A; TCS; CLC; ADC #k; PHA`.
++/// It makes S exactly `a + 1` bytes lower than at the TSC, then pushes the
++/// address that is `k` bytes above the new S. The matching epilogue is
++/// `PLX; TXS`, which restores that address from the pushed slot.
++struct FramePrologue {
++    tcs: DecodeKey,
++    pha: DecodeKey,
++    tcs_drop: i32,
++    saved_offset: i32,
++}
++
++fn frame_prologues(graph: &FunctionDecodeGraph) -> Vec<FramePrologue> {
++    let mut predecessor_count: HashMap<DecodeKey, usize> = HashMap::new();
++    for di in graph.insns() {
++        for successor in &di.successors {
++            *predecessor_count.entry(successor.clone()).or_default() += 1;
++        }
++    }
++    let pattern: [(&str, bool); 9] = [
++        ("TSC", false),
++        ("SEC", false),
++        ("SBC", true),
++        ("TCD", false),
++        ("DEC", false),
++        ("TCS", false),
++        ("CLC", false),
++        ("ADC", true),
++        ("PHA", false),
++    ];
++    let mut found = Vec::new();
++    'start: for di in graph.insns() {
++        if di.insn.mnem != "TSC" {
++            continue;
++        }
++        let mut chain: Vec<&DecodedInsn> = Vec::with_capacity(pattern.len());
++        let mut current = di;
++        for (index, &(mnem, immediate)) in pattern.iter().enumerate() {
++            let ins = &current.insn;
++            if ins.mnem != mnem || (ins.m_flag & 1) != 0 {
++                continue 'start;
++            }
++            if immediate != (ins.mode == Mode::Imm) || (mnem == "DEC" && ins.mode != Mode::Acc) {
++                continue 'start;
++            }
++            // Only the TSC may be a join point: every later step must be
++            // reached from its predecessor in the chain alone.
++            if index > 0 && predecessor_count.get(&current.key).copied().unwrap_or(0) != 1 {
++                continue 'start;
++            }
++            chain.push(current);
++            if index + 1 == pattern.len() {
++                break;
++            }
++            if current.successors.len() != 1 {
++                continue 'start;
++            }
++            let Some(next) = graph.get(&current.successors[0]) else {
++                continue 'start;
++            };
++            current = next;
++        }
++        found.push(FramePrologue {
++            tcs: chain[5].key.clone(),
++            pha: chain[8].key.clone(),
++            tcs_drop: (chain[2].insn.operand & 0xFFFF) as i32 + 1,
++            saved_offset: (chain[7].insn.operand & 0xFFFF) as i32,
++        });
++    }
++    found
++}
++
++type StackStates = HashMap<DecodeKey, HashSet<Option<i32>>>;
++
++fn walk_stack_deltas(
++    graph: &FunctionDecodeGraph,
++    entry: &DecodeKey,
++    restoring_tcs: &HashSet<DecodeKey>,
++    frame_tcs: &HashMap<DecodeKey, i32>,
++    frame_txs: &HashMap<DecodeKey, (i32, i32)>,
++) -> (StackStates, HashMap<u32, HashSet<Option<i32>>>) {
+     fn local_delta(ins: &Insn) -> Option<i32> {
+         if ins.dispatch_consumed_stack_bytes != 0 {
+             return Some(-(ins.dispatch_consumed_stack_bytes as i32));
+@@ -2404,12 +2482,7 @@ fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSe
+         }
+     }
+ 
+-    let restoring_tcs = entry_stack_restore_tcs_keys(graph);
+-    let Some(entry) = graph.entry.as_ref() else {
+-        return HashMap::new();
+-    };
+-    let mut in_states: HashMap<DecodeKey, HashSet<Option<i32>>> =
+-        HashMap::from([(entry.clone(), HashSet::from([Some(0)]))]);
++    let mut in_states: StackStates = HashMap::from([(entry.clone(), HashSet::from([Some(0)]))]);
+     let mut worklist = vec![entry.clone()];
+     let mut returns: HashMap<u32, HashSet<Option<i32>>> = HashMap::new();
+     while let Some(key) = worklist.pop() {
+@@ -2431,6 +2504,18 @@ fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSe
+         let mut next_states = HashSet::new();
+         if restoring_tcs.contains(&key) {
+             next_states.insert(Some(0));
++        } else if let Some(&drop) = frame_tcs.get(&key) {
++            // S = (S at the TSC) - drop; nothing between moved S.
++            for state in states {
++                next_states.insert(state.map(|value| (value + drop).clamp(-64, 64)));
++            }
++        } else if let Some(&(slot_height, saved_offset)) = frame_txs.get(&key) {
++            for state in states {
++                next_states.insert(match state {
++                    Some(value) if value == slot_height => Some(value - saved_offset),
++                    _ => None,
++                });
++            }
+         } else {
+             let delta = local_delta(ins);
+             for state in states {
+@@ -2453,7 +2538,135 @@ fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSe
+             }
+         }
+     }
+-    returns
++    (in_states, returns)
++}
++
++/// `PLX; TXS` epilogues that provably pull the slot a single frame prologue
++/// pushed. Returns TXS key -> (height after the PLX, prologue's `k`).
++/// The slot is proven intact when every instruction reached from the
++/// prologue before such a PLX runs at a known height at or above the
++/// slot, and nothing in the function writes stack-relative.
++fn frame_epilogues(
++    graph: &FunctionDecodeGraph,
++    prologue: &FramePrologue,
++    in_states: &StackStates,
++) -> HashMap<DecodeKey, (i32, i32)> {
++    let mut result = HashMap::new();
++    for di in graph.insns() {
++        if matches!(di.insn.mode, Mode::Stk | Mode::StkIy) && di.insn.mnem.starts_with("ST") {
++            return result;
++        }
++    }
++    let Some(pha_states) = in_states.get(&prologue.pha) else {
++        return result;
++    };
++    if pha_states.len() != 1 {
++        return result;
++    }
++    let Some(Some(below_slot)) = pha_states.iter().next().copied() else {
++        return result;
++    };
++    let slot_top = below_slot + 2;
++
++    let mut predecessors: HashMap<DecodeKey, Vec<&DecodedInsn>> = HashMap::new();
++    for di in graph.insns() {
++        for successor in &di.successors {
++            predecessors.entry(successor.clone()).or_default().push(di);
++        }
++    }
++    let mut candidate_plx: HashSet<DecodeKey> = HashSet::new();
++    let mut candidates: Vec<DecodeKey> = Vec::new();
++    for di in graph.insns() {
++        if di.insn.mnem != "TXS" || (di.insn.x_flag & 1) != 0 {
++            continue;
++        }
++        let Some(preds) = predecessors.get(&di.key) else {
++            continue;
++        };
++        let all_plx = preds.iter().all(|p| {
++            p.insn.mnem == "PLX"
++                && (p.insn.x_flag & 1) == 0
++                && p.successors.len() == 1
++                && in_states.get(&p.key).map_or(false, |s| s.len() == 1 && s.contains(&Some(slot_top)))
++        });
++        if !all_plx {
++            continue;
++        }
++        candidate_plx.extend(preds.iter().map(|p| p.key.clone()));
++        candidates.push(di.key.clone());
++    }
++    if candidates.is_empty() {
++        return result;
++    }
++
++    // Everything reached after the PHA, stopping at the candidate PLXs.
++    let mut seen: HashSet<DecodeKey> = HashSet::new();
++    let mut stack: Vec<DecodeKey> = graph
++        .get(&prologue.pha)
++        .map(|d| d.successors.clone())
++        .unwrap_or_default();
++    while let Some(key) = stack.pop() {
++        if candidate_plx.contains(&key) || !seen.insert(key.clone()) {
++            continue;
++        }
++        let Some(di) = graph.get(&key) else {
++            continue;
++        };
++        if key == prologue.tcs || key == prologue.pha {
++            return HashMap::new();
++        }
++        let Some(states) = in_states.get(&key) else {
++            return HashMap::new();
++        };
++        if states.iter().any(|s| !matches!(s, Some(v) if *v >= slot_top)) {
++            return HashMap::new();
++        }
++        if matches!(di.insn.mnem, "RTS" | "RTL" | "RTI") {
++            continue;
++        }
++        stack.extend(di.successors.iter().cloned());
++    }
++    for key in candidates {
++        result.insert(key, (below_slot, prologue.saved_offset));
++    }
++    result
++}
++
++/// Local guest-stack deltas reaching each architectural return instruction.
++/// `None` is an indeterminate height after TCS/TXS, except across a proven
++/// compiler frame (see `FramePrologue`).
++fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSet<Option<i32>>> {
++    let restoring_tcs = entry_stack_restore_tcs_keys(graph);
++    let Some(entry) = graph.entry.as_ref() else {
++        return HashMap::new();
++    };
++    let no_tcs = HashMap::new();
++    let no_txs = HashMap::new();
++    let prologues = if graph.mod_hook_barrier { Vec::new() } else { frame_prologues(graph) };
++    if prologues.len() != 1 {
++        return walk_stack_deltas(graph, entry, &restoring_tcs, &no_tcs, &no_txs).1;
++    }
++    let prologue = &prologues[0];
++    if restoring_tcs.contains(&prologue.tcs) {
++        return walk_stack_deltas(graph, entry, &restoring_tcs, &no_tcs, &no_txs).1;
++    }
++    let frame_tcs = HashMap::from([(prologue.tcs.clone(), prologue.tcs_drop)]);
++    let (first_states, first_returns) =
++        walk_stack_deltas(graph, entry, &restoring_tcs, &frame_tcs, &no_txs);
++    let frame_txs = frame_epilogues(graph, prologue, &first_states);
++    if frame_txs.is_empty() {
++        return first_returns;
++    }
++    let (second_states, second_returns) =
++        walk_stack_deltas(graph, entry, &restoring_tcs, &frame_tcs, &frame_txs);
++    // The proof read the first pass's heights; keep it only if the
++    // restored heights did not flow back and change them.
++    if second_states.get(&prologue.pha) != first_states.get(&prologue.pha)
++        || frame_epilogues(graph, prologue, &second_states) != frame_txs
++    {
++        return first_returns;
++    }
++    second_returns
+ }
+ 
+ /// Deterministic structured diagnostic for the env-gated solver snapshot.
+diff --git a/tests/v2/test_frame_pointer_exit.py b/tests/v2/test_frame_pointer_exit.py
+new file mode 100644
+index 0000000..c9fc3b7
+--- /dev/null
++++ b/tests/v2/test_frame_pointer_exit.py
+@@ -0,0 +1,81 @@
++"""Compiler stack frames: `TSC; SEC; SBC #a; TCD; DEC A; TCS; CLC; ADC #k;
++PHA` ... `PLX; TXS` restores S from the slot the prologue pushed. The
++analyzer proves the callee's exit only when that slot provably survives.
++"""
++
++import pathlib
++import sys
++import tempfile
++
++from _helpers import make_lorom_bank0  # noqa: E402
++
++REPO = pathlib.Path(__file__).resolve().parent.parent.parent
++if str(REPO / "tools") not in sys.path:
++    sys.path.insert(0, str(REPO / "tools"))
++
++from v2_analyze import _load_cfgs, build_manifest_native  # noqa: E402
++from v2.program_analysis import NodeDisposition, VariantKey  # noqa: E402
++
++PROLOGUE = bytes([
++    0x0B,                   # PHD                 height 2
++    0x3B,                   # TSC
++    0x38,                   # SEC
++    0xE9, 0x03, 0x00,       # SBC #$0003
++    0x5B,                   # TCD
++    0x3A,                   # DEC A
++    0x1B,                   # TCS                 height 2 + 4 = 6
++    0x18,                   # CLC
++    0x69, 0x04, 0x00,       # ADC #$0004          saved S = height 2
++    0x48,                   # PHA                 height 8
++])
++EPILOGUE = bytes([
++    0xFA,                   # PLX                 height 6
++    0x9A,                   # TXS                 height 2
++    0x2B,                   # PLD                 height 0
++    0x60,                   # RTS
++])
++
++
++def _analyze(body):
++    callee = PROLOGUE + body + EPILOGUE
++    rom = make_lorom_bank0({
++        0x8000: bytes([0x20, 0x00, 0x90, 0x60]),  # JSR $9000; RTS
++        0x9000: callee,
++    })
++    with tempfile.TemporaryDirectory() as directory:
++        cfg_dir = pathlib.Path(directory)
++        (cfg_dir / "bank00.cfg").write_text(
++            "bank = 00\n"
++            "func Root 8000 end:8004 entry_mx:0,0\n"
++            f"func Framed 9000 end:{0x9000 + len(callee):04X} entry_mx:0,0\n",
++            encoding="utf-8")
++        rom_path = cfg_dir / "fixture.sfc"
++        rom_path.write_bytes(rom)
++        manifest, _helpers, _inline, _output = build_manifest_native(
++            rom_path=rom_path, cfg_dir=cfg_dir, all_cfg_roots=True,
++            max_insns=128, max_nodes=128)
++    return manifest
++
++
++def test_frame_epilogue_proves_callee_exit():
++    manifest = _analyze(bytes([0xA9, 0x34, 0x12]))  # LDA #$1234
++    assert manifest.exit_modes[VariantKey(0x009000, 0, 0)] == (0, 0)
++    root = manifest.nodes[VariantKey(0x008000, 0, 0)]
++    assert root.disposition == NodeDisposition.AOT_ELIGIBLE
++    assert "unproven_callee_exit" not in root.reasons
++
++
++def test_slot_rewritten_through_pops_stays_unproven():
++    # PLA; INC A; PHA replaces the saved S before the epilogue pulls it.
++    manifest = _analyze(bytes([0x68, 0x1A, 0x48]))
++    assert VariantKey(0x009000, 0, 0) not in manifest.exit_modes
++    root = manifest.nodes[VariantKey(0x008000, 0, 0)]
++    assert root.disposition == NodeDisposition.LLE_ONLY
++    assert "unproven_callee_exit" in root.reasons
++
++
++def test_stack_relative_store_stays_unproven():
++    manifest = _analyze(bytes([0x83, 0x01]))  # STA $01,S
++    assert VariantKey(0x009000, 0, 0) not in manifest.exit_modes
++    root = manifest.nodes[VariantKey(0x008000, 0, 0)]
++    assert root.disposition == NodeDisposition.LLE_ONLY

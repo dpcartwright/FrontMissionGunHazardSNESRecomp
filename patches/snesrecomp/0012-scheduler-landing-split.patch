@@ -1,0 +1,109 @@
+diff --git a/runner/src/snes/interp_bridge.c b/runner/src/snes/interp_bridge.c
+--- a/runner/src/snes/interp_bridge.c
++++ b/runner/src/snes/interp_bridge.c
+@@ -1618,6 +1618,8 @@
+  * landing, or its resume), else -1. That frame never returns to a caller (its
+  * RTI ends the handler), so it resumes like a paired frame. */
+ static int s_aot_landing_slot = -1;
++/* The landing above is a scheduler run's (loop/start/entry landing), not an interrupt run's. */
++static int s_aot_landing_sched = 0;
+ static void aot_resume_push_below(const AotResumeRec *chain, int k);
+ static void aot_resume_walk_ex(int slot, uint32_t pc, uint16_t at_s,
+                                AotResumeRec *chain, int k, int below);
+@@ -2540,10 +2542,14 @@
+                                 (auto_quiescent || (stop_on_rti && nmi_landing_on()));
+     const int nmi_landing = (auto_quiescent || stop_on_rti) && aot_resume_on() &&
+                             nmi_landing_on();
++    /* Landings in a scheduler run outside an NMI (loop, start and entry landings) have their
++     * own lever: a game whose NMI handler task-switches (Gun Hazard: it returns into another
++     * task's code, not to the interrupted one) turns NMI landing off and keeps these. */
++    const int loop_landing = auto_quiescent && aot_resume_on() && loop_landing_on();
+     /* PC a JMP/JML just landed on; a host interrupt run lands on its vector
+      * target (see vector_landing_on). */
+     uint32_t jump_landing = ((stop_on_rti && nmi_landing && vector_landing_on()) ||
+-                             (auto_quiescent && nmi_landing && loop_landing_on()))
++                             loop_landing)
+                             ? (entry_pc24 & 0xFFFFFFu) : 0xFFFFFFFFu;
+     /* The start landing is its own decision, tried at the first step the guards
+      * ACCEPT, not at the first step (see the entry_landing block below). It used
+@@ -2552,7 +2558,7 @@
+      * record and no frame note) would spend its whole one-step window on the
+      * first instruction, which in emulation mode cannot land at all, and the
+      * entry PC's own compiled body never ran. */
+-    int entry_landing = (auto_quiescent && nmi_landing && start_landing_on() &&
++    int entry_landing = (loop_landing && start_landing_on() &&
+                          entry_landing_on()) ? 1 : 0;
+     uint32_t handback_prev = 0xFFFFFFFFu;  /* instruction compiled code handed back, run last */
+     /* Local interpreter context → nesting (an AOT bounce that itself traps and
+@@ -3829,9 +3835,9 @@
+          * There only a jump at the handler's own level lands (S where the
+          * interrupt frame left it): a tail JMP deeper in, into a subroutine
+          * that ends in RTS (FF III's battle IRQ -> $C1:57EB), has no RTI. */
+-        const int landing_ctx = nmi_landing && g_snes &&
+-            (g_snes->inNmi || (stop_on_rti && (uint16_t)in.sp == s_enter) ||
+-             (auto_quiescent && loop_landing_on())) && !in.e;
++        const int landing_ctx = g_snes && !in.e &&
++            ((nmi_landing && (g_snes->inNmi || (stop_on_rti && (uint16_t)in.sp == s_enter))) ||
++             (loop_landing && !g_snes->inNmi));
+         /* A JML stored in WRAM, at the level a landing is taken from, whose
+          * destination has a compiled entry: run it as its generated code would
+          * (see wram_jml_fold_on) and land there on the next step. */
+@@ -3879,7 +3885,7 @@
+          * $C0:0000-$C0017F, a region that IS compiled). One attempt, in native
+          * mode; a --load-state snapshot has no resume record and no frame note,
+          * so this is its only route to compiled code. */
+-        if (entry_landing && nmi_landing && g_snes && !in.e) {
++        if (entry_landing && g_snes && !in.e) {
+             sync_interp_to_cpu(&in, cpu);   /* live widths for the lookup */
+             RecompReturn (*efn)(CpuState *) = NULL;
+             const int live = (int)(((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1));
+@@ -4163,8 +4169,9 @@
+                 tier2_record(pc_before, landing, tier2_entry_mx(cpu),
+                              TIER2_KIND_GOTO_GAP, 2);
+         }
+-        if (nmi_landing && (op == 0x4C || op == 0x5C || op == 0x6C || op == 0x7C || op == 0xDC ||
+-                            (auto_quiescent && (op == 0x80 || op == 0x82) && loop_landing_on())))
++        if ((nmi_landing || loop_landing) &&
++            (op == 0x4C || op == 0x5C || op == 0x6C || op == 0x7C || op == 0xDC ||
++             (loop_landing && (op == 0x80 || op == 0x82))))
+             jump_landing = ((uint32_t)in.k << 16) | in.pc;
+ 
+         if (is_call) {
+@@ -4228,7 +4235,9 @@
+                 int _saved_bounce_base = s_interp_bounce_recomp_base;
+                 int _saved_bounce_owner = s_interp_bounce_owner_depth;
+                 const int _saved_landing_slot = s_aot_landing_slot;
++                const int _saved_landing_sched = s_aot_landing_sched;
+                 s_aot_landing_slot = landing_take ? g_recomp_stack_top : -1;
++                s_aot_landing_sched = landing_take && yield_pc && !stop_on_rti;
+                 s_interp_bounce_recomp_base = g_recomp_stack_top;
+                 s_interp_bounce_owner_depth = s_interp_bridge_depth;
+                 g_interp_bridge_bounces++;
+@@ -4251,6 +4260,7 @@
+                 s_interp_bounce_owner_depth = _saved_bounce_owner;
+                 s_interp_bounce_recomp_base = _saved_bounce_base;
+                 s_aot_landing_slot = _saved_landing_slot;
++                s_aot_landing_sched = _saved_landing_sched;
+                 g_interp_apu_driving = _apu_drv;
+                 /* The beam to the end of the compiled run, as the interpreter
+                  * leaves it after each of its own instructions: a slice that
+@@ -5244,6 +5254,19 @@
+     const uint8_t mx = tier2_entry_mx(cpu);
+     tier2_discover(site_pc24, target_pc24, mx, TIER2_KIND_DISPATCH, -1);
+ 
++    /* The landed body of a scheduler run (its own frameless dispatch chain: every link popped
++     * its slot, so the recomp stack is back at the landing's) returned into a function boundary
++     * with no body for the live widths. Running that to its return in a nested interpreter
++     * returns NORMAL with no PC to go on at, and the landing aborts ("returned normally
++     * without its RTI"; Gun Hazard, whose NMI handler task-switches, 2026-12-23). Hand the
++     * scheduler the PC instead, as a dispatch miss does, with S as the RTS/RTL left it. */
++    if (s_aot_landing_slot >= 0 && s_aot_landing_sched && g_recomp_stack_top == s_aot_landing_slot) {
++        cpu->PB = (uint8)(target_pc24 >> 16);
++        g_cpu_dispatch_miss_pc24 = target_pc24;
++        g_cpu_dispatch_miss_seq++;
++        return RECOMP_RETURN_NORMAL;
++    }
++
+     /* cpu_dispatch_pc_from is entered after the previous compiled routine has
+      * already popped the RTS/RTL that selected target_pc24.  The target thus
+      * inherits the next guest return frame.  Starting from the current S and

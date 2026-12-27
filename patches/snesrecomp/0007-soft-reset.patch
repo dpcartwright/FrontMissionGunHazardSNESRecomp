@@ -1,0 +1,23 @@
+--- a/runner/src/common_rtl.c
++++ b/runner/src/common_rtl.c
+@@ -669,7 +669,9 @@
+ void RtlReset(int mode) {
+   ++s_state_generation;
+   rtl_reset_host_pacing();
+-  snes_reset(g_snes, true);
++  /* mode & 2: the console's reset button. Work RAM keeps its contents, as on
++   * hardware; without it the reset also clears WRAM, as a power cycle does. */
++  snes_reset(g_snes, !(mode & 2));
+   g_snes->beamMasterLast = g_cpu.master_cycles;
+   SnesEnterNativeMode();
+   ppu_reset(g_ppu);
+--- a/runner/src/common_rtl.h
++++ b/runner/src/common_rtl.h
+@@ -278,6 +278,7 @@
+  * anchors. Called by RtlReset and by SnesInit, so a soft reset and a cold boot
+  * agree on what a fresh machine means. */
+ void rtl_reset_host_pacing(void);
++/* mode & 1: keep SRAM; mode & 2: soft reset (the reset button: WRAM kept). */
+ void RtlReset(int mode);
+ 
+ enum {

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Front Mission: Gun Hazard</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 14px/1.4 system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+  #screen { image-rendering: pixelated; background: #000; width: min(100vw, calc((100vh - 150px) * 8 / 7)); aspect-ratio: 8 / 7; }
+  #bar, #choices { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; }
+  button { font: inherit; padding: 6px 14px; background: #333; color: #eee; border: 1px solid #555; border-radius: 4px; cursor: pointer; }
+  button:hover { background: #444; }
+  #status { color: #9a9; min-width: 18em; text-align: center; }
+  #help { color: #888; font-size: 12px; text-align: center; }
+  #start { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+  select { font: inherit; padding: 5px; background: #333; color: #eee; border: 1px solid #555; border-radius: 4px; }
+  #panel { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 10; box-shadow: 0 4px 24px #000; background: #1b1b1b; border: 1px solid #444; border-radius: 6px; padding: 10px; }
+  #maps th { text-align: right; padding-right: 8px; font-weight: normal; color: #aaa; }
+  #maps button { min-width: 7em; padding: 3px 8px; }
+  #panel p { margin: 6px 0 0; color: #888; font-size: 12px; }
+</style>
+</head>
+<body>
+<canvas id="screen" width="256" height="224"></canvas>
+<div id="start">
+  <div id="loading">Loading…</div>
+  <div id="choices">
+    <button id="new" hidden>New game</button>
+    <button id="cont" hidden>Continue</button>
+  </div>
+</div>
+<div id="bar" hidden>
+  <button id="pause">Pause</button>
+  <button id="save">Save now</button>
+  <select id="slot"><option value="1">Slot 1</option><option value="2">Slot 2</option><option value="3">Slot 3</option></select>
+  <button id="ssave">Save state</button>
+  <button id="sload">Load state</button>
+  <button id="hwreset" title="The console's reset button: the game restarts from its boot screens. Recorded, like everything else.">Reset</button>
+  <button id="sprites" title="The console draws at most 32 sprites and 34 sprite tiles per line and drops the rest, so in busy fights explosions and the dialogue portrait lose strips. Off by default, as in the desktop build (config.ini NoSpriteLimits = 1). Display only: play and recordings are the same either way.">Sprite limit: off</button>
+  <button id="controls">Controls</button>
+  <button id="full">Fullscreen</button>
+</div>
+<span id="status"></span>
+<div id="panel" hidden>
+  <table id="maps"></table>
+  <p>Click a cell, then press the key or gamepad button (Esc cancels). Right-click clears.
+    Turbo keys press the button on and off 15 times a second while held.</p>
+  <button id="reset">Reset to defaults</button>
+  <button id="close">Close</button>
+</div>
+<div id="help">
+  Default keys: arrows = D-pad · Z = B · X = A · A = Y · S = X · Q = L · W = R · Enter = Start ·
+  Right Shift = Select · C = turbo Y (shoot) · D = turbo B<br>
+  P = pause · hold Tab (or the gamepad's right trigger) = fast-forward · F2 / F4 = save / load the selected state slot<br>
+  A gamepad works on the https:// address (browsers hide gamepads from plain http pages).
+  Play is recorded and saved to the server every few seconds; “Continue” resumes from the last save.
+  Loading a state starts a new recorded session from that point.
+</div>
+<script src="/sim.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

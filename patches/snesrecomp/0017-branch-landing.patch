@@ -1,0 +1,29 @@
+diff --git a/runner/src/snes/interp_bridge.c b/runner/src/snes/interp_bridge.c
+--- a/runner/src/snes/interp_bridge.c
++++ b/runner/src/snes/interp_bridge.c
+@@ -737,6 +737,11 @@
+  * s_lle_sched_depth counts scheduler-mode (yield_pc != 0) frames on the host
+  * stack; >0 is the "LLE context" the stubs test to pick unwind over fibers. */
+ static int      s_lle_sched_depth   = 0;
++static int branch_landing_on(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("SNESRECOMP_BRANCH_LANDING"); on = !(e && e[0] == '0'); }
++    return on;
++}
+ /* SNESRECOMP_NESTED_RETURN_HANDOFF=0 turns the nested-frame task-switch handoff
+  * off (A/B lever; see its use in _interp_run_core). */
+ static int nested_return_handoff_on(void) {
+@@ -4186,6 +4191,13 @@
+             (op == 0x4C || op == 0x5C || op == 0x6C || op == 0x7C || op == 0xDC ||
+              (loop_landing && (op == 0x80 || op == 0x82))))
+             jump_landing = ((uint32_t)in.k << 16) | in.pc;
++        /* A loop closed by a conditional branch lands as a BRA-closed one does:
++         * a taken backward Bcc in a scheduler run (Gun Hazard's object walker,
++         * $C1:0F97, re-entered mid-body by its handlers' returns, stayed
++         * interpreted for its whole loop). SNESRECOMP_BRANCH_LANDING=0 = off. */
++        else if (loop_landing && branch_landing_on() && (op & 0x1F) == 0x10 &&
++                 in.k == (uint8_t)(pc_before >> 16) && in.pc < (uint16_t)pc_before)
++            jump_landing = ((uint32_t)in.k << 16) | in.pc;
+ 
+         if (is_call) {
+             /* The interp just pushed the real hardware return frame (return-1)

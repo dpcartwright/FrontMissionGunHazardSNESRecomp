@@ -1,0 +1,28 @@
+# JP development edition (ADR 0001): same cfgs as ../recomp (symlinks), JP identity, own output.
+# Keep the settings below identical to ../recomp/generate.toml.
+schema = 1
+identity_file = "rom_identity_jp.txt"
+out_dir = "src/gen-jp"
+cfg_roots = true
+# c4: the TAS sessions sess/tas-rs4 (in step with the reference to 72,700) and the full-length corrected
+# run (455,317 frames), captured with the second-generation compiled build (tools/capture-batch.sh).
+# c2 (every session of tools/difftest-batch.sh plus the re-timed TAS to 51,500, captured with the first
+# compiled build) and the first capture (interpreter-only build, the TAS) are historical: captures of
+# different builds cannot be merged. s1: the 14 random-play difftest sessions (c4 build). e1: routine
+# entries of the reference emulator over the whole movie (tools/oracle/v087 V087_ENTRIES ->
+# tools/oracle/entries_profile.py --ijmp-as-call: calls, indirect jumps and return dispatches, 72 NMI-side
+# return-dispatch sites excluded, docs/status/2026-12-24-night.md), which reach code the port's replays
+# never get to.
+profiles = ["coverage/c4.json"]
+historical_profiles = ["coverage/e1.json", "coverage/s1.json", "coverage/c2.json", "coverage/h/tas-seed.json", "coverage/h/tables.json", "coverage/h/objects.json", "coverage/h/rts-tables.json"]
+# Region-paced instruction timing: each data access is charged at its real memory speed, as the
+# interpreter does; without it a replay recorded on the interpreter drifts.
+instruction_blocks = true
+region_paced = true
+# When the frame model unwinds compiled code mid-routine, the interpreter runs only up to the next
+# instruction a compiled variant can resume at.
+aot_resume = true
+
+# Plain MMIO loads and stores in region-paced code run compiled through the paced bus helpers.
+[emitter]
+paced_mmio = "all"

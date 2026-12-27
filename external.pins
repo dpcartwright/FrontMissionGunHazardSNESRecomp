@@ -1,0 +1,28 @@
+# External inputs, pinned by SHA (never by branch name).
+# Framework: proposed = the revision cybernator-recomp ships (663c00e) plus its project patches
+# (patches/snesrecomp/0001-0009 there; 0009 = IRQ boundary for nested interpreted call frames).
+# Not fetched yet: Phase 1 decides which of Valken's patches apply here.
+snesrecomp = https://github.com/dpcartwright/snesrecomp.git#9efd7d692771c192cec8787eb153054d3b67fd0d
+
+# Phase 0 intake inputs (docs/research/01-sources-and-prior-art.md). Headerless images.
+# JP digests = TASVideos game version "Front Mission - Gun Hazard (J) [!].smc" (https://tasvideos.org/1788G).
+jp_rom = Front Mission - Gun Hazard (J) [!]
+jp_rom_sha1 = 65da5aea2b08ef8a540a86710d9f97a590184848
+jp_rom_md5 = 2fe3c9af984bd684e1fe681d2901587e
+jp_rom_size = 3145728
+jp_rom_sha256 = 62f092a58750856189e05f1ae78a1796b8944acbf5f23fba61e87f73586795d2
+# Header: "GUN HAZARD", map $31 (HiROM, FastROM), declares 4 MB ($0C), SRAM 8 KB ($03), game code AZGJ.
+# Vectors: RESET $FF38, native NMI $FF42, native IRQ $FF3E (same in the target image).
+
+# Shipped target (ADR 0001): JP + ghazard.ips v1.01, header stripped, internal checksum recomputed.
+# Byte-identical to the owner's "(Japan) [T-En by Aeon Genesis v1.01].sfc" (2026-12-23).
+target_rom = vanilla/gh-agtp.sfc
+target_rom_sha1 = 765e5367f081ca24bcdc6884f8ca39e3880e2b75
+target_rom_sha256 = 629ceb8b61902098d438482aedbc850194f8eff474cc4a34930821e486b4070a
+
+patch = Aeon Genesis ghazard.ips v1.01 (2004-08-13), applies to the HEADERED JP image
+patch_sha256 = 5ac1c3885e9d7344e35e5fc85e0527157fe25c6859728be794f5e89195b60bd2
+
+# Input corpus: TASVideos 3180M (Hetfield90, BizHawk 1.11.6, core BSNES, profile Compatibility, JP image)
+tas_3180m = TASVideos publication 3180M (hetfield90-frontmissiongunhazard.bk2; not shipped, see TESTING.md)
+tas_3180m_sha256 = 2e0ca614adb256264edbacbe82c16050a5d81706c2e3423604769bc6a91e17ac

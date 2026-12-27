@@ -1,0 +1,63 @@
+diff --git a/runner/src/snes/interp_bridge.c b/runner/src/snes/interp_bridge.c
+--- a/runner/src/snes/interp_bridge.c
++++ b/runner/src/snes/interp_bridge.c
+@@ -737,6 +737,13 @@
+  * s_lle_sched_depth counts scheduler-mode (yield_pc != 0) frames on the host
+  * stack; >0 is the "LLE context" the stubs test to pick unwind over fibers. */
+ static int      s_lle_sched_depth   = 0;
++/* SNESRECOMP_NESTED_RETURN_HANDOFF=0 turns the nested-frame task-switch handoff
++ * off (A/B lever; see its use in _interp_run_core). */
++static int nested_return_handoff_on(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("SNESRECOMP_NESTED_RETURN_HANDOFF"); on = !(e && e[0] == '0'); }
++    return on;
++}
+ /* The yield contract (PC + handshake flag) of the innermost SCHEDULER frame on
+  * the host stack. A NESTED gap frame runs with yield_pc == 0 and so has no
+  * contract of its own, but it can still walk into the program's cooperative
+@@ -2580,6 +2587,12 @@
+     /* Frame base: the routine has returned to its caller when an RTS/RTL pops
+      * cpu->S strictly above this. */
+     const uint16_t s_enter = s_exit;
++    /* The return frame this frame's caller left at the watermark (lo/hi of the
++     * pushed address). A nested frame's own RTS/RTL past s_enter pops it; see
++     * nested_return_handoff_on. */
++    const uint16_t s_ret_word =
++        (uint16_t)(cpu->ram[(uint16_t)(s_enter + 1u) & 0x1FFFu] |
++                   (cpu->ram[(uint16_t)(s_enter + 2u) & 0x1FFFu] << 8));
+ 
+     /* Focused bridge trace: SNESRECOMP_IBRWATCH="lo-hi" (hex pc24). When the
+      * bridge entry_pc24 is in range, log every call/ret with sp + the AOT-bounce
+@@ -4492,6 +4505,32 @@
+                         op, (unsigned)pc_before, (unsigned)in.sp,
+                         (unsigned)s_enter, (int)((uint16_t)in.sp > s_enter));
+             if ((uint16_t)in.sp > s_enter) {
++                /* A nested frame whose return did not pop the frame its compiled
++                 * caller pushed, and lands on no compiled ancestor's frame either,
++                 * has left its caller's task: a cooperative task switch in the
++                 * interpreted code (or a handler bounced from it) loaded another
++                 * task's S and returned into that task. Returning to the compiled
++                 * caller would run the old task's continuation on the new task's
++                 * stack. Hand the PC outward to the scheduler frame instead, as a
++                 * blocked wait is handed (Gun Hazard: compiled callers of the
++                 * dispatch-by-A helper $C1:A3FE, whose handlers yield to the task
++                 * scheduler). */
++                if (nested_return_handoff_on() && s_lle_sched_depth > 0 &&
++                    s_interp_bridge_depth > 1) {
++                    const uint16_t ds = (uint16_t)((uint16_t)in.sp - s_enter);
++                    const int own = in.pc == (uint16_t)(s_ret_word + 1u) &&
++                                    (ds == 2u || ds == 3u);
++                    if (!own && cpu_resolve_post_return_skip(in.sp) <= 0) {
++                        if (_ibrw)
++                            fprintf(stderr, "[ibr] nested-return handoff -> $%02X%04X "
++                                    "sp=$%04X s_enter=$%04X want=$%04X\n", in.k, in.pc,
++                                    (unsigned)in.sp, (unsigned)s_enter,
++                                    (unsigned)(uint16_t)(s_ret_word + 1u));
++                        return bridge_cooperative_yield(
++                            cpu, &in, ((uint32_t)in.k << 16) | in.pc, 0,
++                            INTERP_RESUME_SITE_NESTED_HANDOFF);
++                    }
++                }
+                 /* The interpreted routine returned past its entry depth. */
+                 if (out_return_pc)
+                     *out_return_pc = ((uint32_t)in.k << 16) | in.pc;

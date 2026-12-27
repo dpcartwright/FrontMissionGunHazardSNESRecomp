@@ -1,0 +1,32 @@
+# Cartridge images and everything derived from them: never commit (FRAMEWORK.md §1)
+vanilla/
+rom/*
+!rom/README.md
+*.sfc
+*.smc
+*.gba
+*.ips
+*.bps
+*.ups
+*.srm
+*.sav
+*.state
+*.bk2
+*.smv
+# Fetched framework and generated game C
+external/
+port/src/gen*/
+# Build output, scratch and play data
+build*/
+port/build*/
+web/build*/
+web/dist*/
+.work/
+sessions/
+__pycache__/
+# Inputs you download or rebuild (TESTING.md sections 3-4) and the sessions made from them
+corpus/movies/
+corpus/inputs/*.script.txt
+sess/
+dt/
+cov/

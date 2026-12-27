@@ -1,0 +1,24 @@
+# Generation recipe (read by tools/regen.sh). Settings from cybernator-recomp (and FF6 before it),
+# which measured them there.
+schema = 1
+identity_file = "rom_identity.txt"
+cfg_roots = true
+# c2: every session of tools/difftest-batch.sh plus the re-timed TAS to 51,500, captured with one compiled
+# build (tools/capture-batch.sh). Captures of different builds cannot be merged, so the first capture
+# (interpreter-only build, the TAS) is kept as a historical seed. c3 (live): the TAS played on the AGTP
+# image, the 14 AGTP random-play sessions, the owner's session and the first e2e session, captured with
+# the build that carries JP round c4; c2 is historical now. h/from-jp.json: every JP profile carried over
+# where the code is byte-identical (tools/xlate_profile.py, run by tools/oracle/gate_both.sh).
+profiles = ["coverage/c3.json"]
+historical_profiles = ["coverage/c2.json", "coverage/h/tas-seed.json", "coverage/h/from-jp.json"]
+# Region-paced instruction timing: each data access is charged at its real memory speed, as the
+# interpreter does; without it a replay recorded on the interpreter drifts.
+instruction_blocks = true
+region_paced = true
+# When the frame model unwinds compiled code mid-routine, the interpreter runs only up to the next
+# instruction a compiled variant can resume at.
+aot_resume = true
+
+# Plain MMIO loads and stores in region-paced code run compiled through the paced bus helpers.
+[emitter]
+paced_mmio = "all"

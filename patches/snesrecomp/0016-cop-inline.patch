@@ -1,0 +1,199 @@
+diff --git a/recompiler-rs/src/cfg.rs b/recompiler-rs/src/cfg.rs
+--- a/recompiler-rs/src/cfg.rs
++++ b/recompiler-rs/src/cfg.rs
+@@ -139,6 +139,10 @@
+     /// `brk_rti <site_pc16>`: a BRK whose native vector is a bare RTI -- a
+     /// two-byte no-op on hardware. Decoded as a fall-through, not poison.
+     pub brk_rti: BTreeSet<u32>,
++    /// `cop_inline <n>`: the program's COP handler returns past `n` inline
++    /// bytes after the signature byte (its RTI lands at COP + 2 + n). Decoded
++    /// as that fall-through, so the bytes are not read as instructions.
++    pub cop_inline: Option<u32>,
+     /// `mod_hook <pc16> <c_function>`: a mutating, runtime-armed host callback
+     /// before the instruction at <pc16>. The analyzer derives no value fact
+     /// across the site (docs/MOD_HOOK.md). pc16 -> c_function.
+@@ -781,6 +785,20 @@
+             }
+             continue;
+         }
++        // cop_inline <n>
++        if head == "cop_inline" {
++            if tokens.len() != 2 {
++                return Err(format!("{path}: cop_inline needs exactly one <n>, got: {stripped:?}"));
++            }
++            let n: u32 = tokens[1]
++                .parse()
++                .map_err(|_| format!("{path}: cop_inline bad count {:?}", tokens[1]))?;
++            if n > 16 || cfg.cop_inline.is_some() {
++                return Err(format!("{path}: cop_inline must be 0-16 and given once"));
++            }
++            cfg.cop_inline = Some(n);
++            continue;
++        }
+         // func <name> <hex_pc> [end:..] [tail_call:..] [exit_mx:M,X] ...
+         if head == "func" {
+             if tokens.len() < 3 {
+@@ -1583,6 +1601,14 @@
+     }
+ 
+     #[test]
++    fn cop_inline_parse() {
++        let cfg = parse_bank_cfg("bank = c0\ncop_inline 1\n", "test.cfg").unwrap();
++        assert_eq!(cfg.cop_inline, Some(1));
++        assert!(parse_bank_cfg("bank = c0\ncop_inline 1\ncop_inline 1\n", "test.cfg").is_err());
++        assert!(parse_bank_cfg("bank = c0\ncop_inline\n", "test.cfg").is_err());
++    }
++
++    #[test]
+     fn brk_rti_parse() {
+         let cfg = parse_bank_cfg("bank = 80\nbrk_rti B577\n", "test.cfg").unwrap();
+         assert_eq!(cfg.brk_rti, BTreeSet::from([0xB577]));
+diff --git a/recompiler-rs/src/decoder.rs b/recompiler-rs/src/decoder.rs
+--- a/recompiler-rs/src/decoder.rs
++++ b/recompiler-rs/src/decoder.rs
+@@ -12,7 +12,7 @@
+ mod pointer_recovery;
+ 
+ use std::collections::{HashMap, HashSet};
+-use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex};
+ 
+ use crate::insn::{decode_insn, Insn, Mode};
+@@ -23,6 +23,10 @@
+ 
+ pub const PHP_STACK_MAX_DEPTH: usize = 8;
+ 
++/// cfg `cop_inline <n>`: every COP returns past `n` inline bytes after its
++/// signature byte. Set once by the analyzer before decoding (0 = plain COP).
++pub static COP_INLINE_BYTES: AtomicU32 = AtomicU32::new(0);
++
+ /// Mnemonics with no fall-through successor.
+ pub fn is_terminator(mnem: &str) -> bool {
+     matches!(mnem, "RTS" | "RTL" | "RTI" | "STP" | "WAI" | "BRK")
+@@ -847,6 +851,21 @@
+             "fall",
+         )];
+     }
++    if mnem == "COP" {
++        let skip = COP_INLINE_BYTES.load(Ordering::Relaxed);
++        if skip > 0 {
++            // The handler's RTI restores P and returns past the inline bytes.
++            return vec![(
++                DecodeKey::with_stack(
++                    addr24(bank, (next_pc + skip) & 0xFFFF),
++                    key.m,
++                    key.x,
++                    key.p_stack.clone(),
++                ),
++                "fall",
++            )];
++        }
++    }
+     if is_terminator(mnem) {
+         return vec![];
+     }
+diff --git a/recompiler-rs/src/bin/analyze.rs b/recompiler-rs/src/bin/analyze.rs
+--- a/recompiler-rs/src/bin/analyze.rs
++++ b/recompiler-rs/src/bin/analyze.rs
+@@ -417,6 +417,12 @@
+                 }
+             }
+         }
++        if let Some(n) = cfg.cop_inline {
++            let old = snesrecomp_analyzer::decoder::COP_INLINE_BYTES.swap(n, std::sync::atomic::Ordering::Relaxed);
++            if old != 0 && old != n {
++                return Err(format!("cop_inline given as {old} and {n}"));
++            }
++        }
+         for &site_pc16 in &cfg.brk_rti {
+             let site = (bank << 16) | (site_pc16 & 0xFFFF);
+             check_brk_rti_site(rom, mapping, site)?;
+diff --git a/recompiler/v2/cfg_loader.py b/recompiler/v2/cfg_loader.py
+--- a/recompiler/v2/cfg_loader.py
++++ b/recompiler/v2/cfg_loader.py
+@@ -210,6 +210,11 @@
+     # a site that is not a BRK and a vector that is not a bare RTI
+     # (v2/brk_rti.py). Contract: docs/BRK_RTI.md.
+     brk_rti: set = field(default_factory=set)
++    # `cop_inline <n>` -- the program's COP handler returns past n inline bytes
++    # after the signature byte (its RTI lands at COP + 2 + n). Decode follows
++    # that fall-through instead of reading the bytes as instructions. Peer of
++    # the native analyzer's parser; applied by decoder.set_cop_inline_bytes.
++    cop_inline: Optional[int] = None
+     # `hle_spc_upload <pc>` directives — replace the recompiled body of
+     # the function starting at <pc> with a single call to the runtime
+     # HLE helper RtlUploadSpcImageFromDp. The standard SNES SPC upload
+@@ -713,6 +718,20 @@
+                 targets.add(target_pc16)
+                 continue
+ 
++            # cop_inline <n> — COP returns past n inline bytes.
++            if head == 'cop_inline':
++                if len(tokens) != 2:
++                    raise ValueError(
++                        f"{path}: cop_inline needs exactly one <n>, got: {stripped!r}")
++                try:
++                    n = int(tokens[1], 10)
++                except ValueError:
++                    raise ValueError(f"{path}: cop_inline bad count {tokens[1]!r}")
++                if not 0 <= n <= 16 or cfg.cop_inline is not None:
++                    raise ValueError(f"{path}: cop_inline must be 0-16 and given once")
++                cfg.cop_inline = n
++                continue
++
+             # brk_rti <site_pc16> — a BRK whose vector is a bare RTI.
+             if head == 'brk_rti':
+                 if len(tokens) != 2:
+diff --git a/recompiler/v2/decoder.py b/recompiler/v2/decoder.py
+--- a/recompiler/v2/decoder.py
++++ b/recompiler/v2/decoder.py
+@@ -930,6 +930,11 @@
+         # with P restored, so the widths and the PHP stack are unchanged.
+         return [(DecodeKey(addr24(bank, next_pc), key.m, key.x, key.p_stack), 'fall')]
+ 
++    if mnem == 'COP' and _COP_INLINE_BYTES:
++        # The handler's RTI restores P and returns past the inline bytes.
++        return [(DecodeKey(addr24(bank, (next_pc + _COP_INLINE_BYTES) & 0xFFFF),
++                           key.m, key.x, key.p_stack), 'fall')]
++
+     if mnem in _TERMINATORS:
+         return []
+ 
+@@ -1800,6 +1805,19 @@
+ _ACTIVE_INLINE_ARG_MAP: Optional[Dict[int, int]] = None
+ 
+ 
++_COP_INLINE_BYTES = 0
++
++
++def set_cop_inline_bytes(n: int) -> None:
++    """cfg `cop_inline <n>`: every COP returns past n inline bytes after its
++    signature byte. Process-wide, like the native analyzer's; clears the
++    decode cache, whose graphs depend on it."""
++    global _COP_INLINE_BYTES
++    if int(n or 0) != _COP_INLINE_BYTES:
++        _COP_INLINE_BYTES = int(n or 0)
++        clear_decode_cache()
++
++
+ def set_active_inline_arg_map(m: Optional[Dict[int, int]]) -> None:
+     """Install the process-wide default inline-arg map used as the
+     fall-back when decode_function is called without an explicit
+diff --git a/tools/v2_analyze.py b/tools/v2_analyze.py
+--- a/tools/v2_analyze.py
++++ b/tools/v2_analyze.py
+@@ -189,8 +189,12 @@
+         raise ValueError(f"no bank*.cfg under {cfg_dir}")
+     from v2.hirom_cfg import expand_hirom_cfgs
+     parsed = expand_hirom_cfgs(parsed)
+-    from v2.decoder import set_instruction_authority
++    from v2.decoder import set_instruction_authority, set_cop_inline_bytes
+     set_instruction_authority(parsed)
++    cop_inline = {cfg.cop_inline for _bank, _path, cfg in parsed if cfg.cop_inline is not None}
++    if len(cop_inline) > 1:
++        raise ValueError(f"cop_inline given as {sorted(cop_inline)}")
++    set_cop_inline_bytes(cop_inline.pop() if cop_inline else 0)
+     return parsed
+ 
+ 

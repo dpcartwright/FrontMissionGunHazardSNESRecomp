@@ -1,0 +1,31 @@
+diff --git a/runner/src/snes/interp_bridge.c b/runner/src/snes/interp_bridge.c
+--- a/runner/src/snes/interp_bridge.c
++++ b/runner/src/snes/interp_bridge.c
+@@ -737,6 +737,12 @@
+  * s_lle_sched_depth counts scheduler-mode (yield_pc != 0) frames on the host
+  * stack; >0 is the "LLE context" the stubs test to pick unwind over fibers. */
+ static int      s_lle_sched_depth   = 0;
++/* SNESRECOMP_UNWIND_LANDING=0 turns off landing at a consumed unwind's target. */
++static int unwind_landing_on(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("SNESRECOMP_UNWIND_LANDING"); on = !(e && e[0] == '0'); }
++    return on;
++}
+ static int branch_landing_on(void) {
+     static int on = -1;
+     if (on < 0) { const char *e = getenv("SNESRECOMP_BRANCH_LANDING"); on = !(e && e[0] == '0'); }
+@@ -4410,6 +4416,14 @@
+                             interp_edge_note(pc_before, s_lle_unwind_pc24,
+                                              INTERP_EDGE_EXTERNAL, op, in.sp);
+                             edge_expect = s_lle_unwind_pc24 & 0xFFFFFFu;
++                            /* A transfer compiled code could not follow (a tail or
++                             * rewritten return into a caller being interpreted)
++                             * lands back in compiled code at its target, as a jump
++                             * there would. Not a handback of the frame's own
++                             * instruction: that one runs interpreted on purpose. */
++                            if (loop_landing && unwind_landing_on() &&
++                                (s_aot_resume_skip & 0xFFFFFFu) != (s_lle_unwind_pc24 & 0xFFFFFFu))
++                                jump_landing = s_lle_unwind_pc24 & 0xFFFFFFu;
+                             if (_ibrw)
+                                 fprintf(stderr, "[ibr] yield-unwind -> $%06X "
+                                         "sp=$%04X yield_pc=$%06X sched=%d "

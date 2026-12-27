@@ -1,0 +1,58 @@
+Compiled code misses an H/V IRQ when the beam stopped exactly on the match.
+
+A beam walk covers [hPos, hPos + span), so a walk ending on the IRQ target
+leaves the latch to the next walk. snes_master_clocks_until_irq returns 0 for
+"none ahead", so at that position it reports the following match (next line
+or field). The interpreter does not notice: it walks the beam every
+instruction. Region-paced compiled code only syncs the beam when
+snes_beam_event_due says so, and asks next_irq_latch() whether an IRQ is due;
+that answer was a field late. Found in Valken's APU wait loop at $1B:8285
+(frame 394 of the parity trace): the raster IRQ came ~560 clocks late.
+
+snes_irq_match_at_beam() names the parked-on-match state and next_irq_latch()
+returns beamMasterLast + 1 for it. Interpreter-only runs never read the latch
+(irq_deadline_hit needs a compiled boundary mark), so they are unchanged.
+
+--- a/runner/src/snes/snes.c
++++ b/runner/src/snes/snes.c
+@@ -805,6 +805,18 @@
+   }
+ }
+ 
++/* True when the beam has stopped exactly on the H/V match without latching it:
++ * a walk covers [hPos, hPos + span), so a walk that ends on the target leaves
++ * it for the next walk's first clock. snes_master_clocks_until_irq cannot say
++ * so (0 means "none ahead") and reports the following match instead. */
++bool snes_irq_match_at_beam(const Snes *snes) {
++  if (!snes || snes->inIrq) return false;
++  if (!snes->hIrqEnabled && !snes->vIrqEnabled) return false;
++  uint32_t target_h = snes->hIrqEnabled ? (uint32_t)snes->hTimer * 4u : 0u;
++  if (target_h >= 1364u || snes->hPos != target_h) return false;
++  return !snes->vIrqEnabled || snes->vPos == snes->vTimer;
++}
++
+ /* ── beam hold ─────────────────────────────────────────────────────────────
+  * While set, snes_sync_master_clock is a no-op: the beam stays where it is and
+  * the CPU-time delta simply accumulates, to be walked on the first sync after
+--- a/runner/src/snes/snes.h
++++ b/runner/src/snes/snes.h
+@@ -223,6 +223,7 @@
+  * than a late one — and a split scheduled two scanlines after the one that
+  * scheduled it, as Gundam Wing does at $00:888E, is lost outright. */
+ uint32_t snes_master_clocks_until_irq(const Snes *snes);
++bool snes_irq_match_at_beam(const Snes *snes);
+ 
+ /* Clocks to the start of scanline `line`, for a host that needs to place its
+  * frame boundary on the PPU's field boundary. See the implementation. */
+--- a/runner/src/beam_frame_driver.c
++++ b/runner/src/beam_frame_driver.c
+@@ -112,6 +112,9 @@
+  * boundary at or after this clock; region-paced compiled code yields there
+  * too (interp_bridge_set_irq_deadline). */
+ static uint64_t next_irq_latch(void) {
++  /* Beam parked on the match: the next clock it walks latches it. */
++  if (snes_irq_match_at_beam(g_snes))
++    return g_snes->beamMasterLast + 1u;
+   uint32_t to_irq = snes_master_clocks_until_irq(g_snes);
+   return to_irq ? g_snes->beamMasterLast + to_irq + 1u : 0;
+ }
