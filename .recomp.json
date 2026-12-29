@@ -1,0 +1,27 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Front Mission: Gun Hazard",
+  "system": "SNES",
+  "type": "recomp",
+  "toolchain": "Snesrecomp",
+  "original": {
+    "region": "Japan",
+    "sha1": "65da5aea2b08ef8a540a86710d9f97a590184848",
+    "size": 3145728,
+    "files": [
+      {
+        "name": "ghazard.ips"
+      }
+    ]
+  },
+  "project": "FrontMissionGunHazardSNESRecomp",
+  "status": "released",
+  "maintainers": [
+    {
+      "name": "dpcartwright",
+      "link": "https://github.com/dpcartwright"
+    }
+  ],
+  "approach": "Static recompilation; the build applies the Aeon Genesis English translation to the Japanese cartridge.",
+  "notes": "English text requires the Aeon Genesis v1.01 ghazard.ips translation patch (SHA-256 5ac1c3885e9d7344e35e5fc85e0527157fe25c6859728be794f5e89195b60bd2), applied to the Japanese [!] cartridge (SHA-1 65da5aea2b08ef8a540a86710d9f97a590184848) with tools/rom_intake.py. The build then uses the English image (SHA-1 765e5367f081ca24bcdc6884f8ca39e3880e2b75, SHA-256 629ceb8b61902098d438482aedbc850194f8eff474cc4a34930821e486b4070a)."
+}
